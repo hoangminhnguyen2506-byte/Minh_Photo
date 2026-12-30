@@ -1,0 +1,78 @@
+name: MinhCanon 1200D development build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['patch_native.py', '.github/workflows/build-1200d.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Obtain upstream M-Film and pinned Magic Lantern
+        run: |
+          mkdir -p "$HOME/ml"
+          git clone --depth 1 --branch v0.3.0 https://github.com/HNGSeries/mfilm-canon-film-simulation.git upstream
+          git clone --filter=blob:none https://github.com/reticulatedpines/magiclantern_simplified.git "$HOME/ml/magiclantern_simplified"
+          git -C "$HOME/ml/magiclantern_simplified" checkout ed3e7c0dfacfdeaf3349dee73edf9e3621217462
+          test "$(cat upstream/VERSION)" = 0.3.0
+          git -C upstream rev-parse HEAD
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi zip qemu-user
+          python -m pip install -q numpy scipy pillow segno docutils
+          arm-none-eabi-gcc --version
+      - name: Apply native Minh menu and build
+        run: |
+          python patch_native.py upstream
+          bash upstream/ml-dev/build_fork.sh 1200D.102 --module
+      - name: Collect untested developer artifacts
+        if: success()
+        run: |
+          d=upstream/ml-dev/out/fork-1200D.102
+          test -s "$d/autoexec.bin"
+          test -s "$d/ML/modules/filmos.mo"
+          test -f "$d/ML/SETTINGS/filmos.en"
+          cp upstream/LICENSE "$d/LICENSE.txt"
+          cp upstream/THIRD_PARTY.md "$d/THIRD_PARTY.txt"
+          cp upstream/ml-dev/films/spektra/SPEKTRAFILM_LICENSE.txt "$d/SPEKTRAFILM_LICENSE.txt"
+          cp upstream/ml-dev/films/spektra/CHANGELOG.txt "$d/SPEKTRAFILM_CHANGELOG.txt"
+          cp patch_native.py "$d/SOURCE-PATCH.py"
+          printf '%s\n' 'UNTESTED development artifacts. Do not install or flash. Canon 1200D 1.0.2 only.' 'No new AF algorithm. Menu uses native ML settings and JPEG recipes.' 'Upstream sources: https://github.com/HNGSeries/mfilm-canon-film-simulation/tree/v0.3.0 and https://github.com/reticulatedpines/magiclantern_simplified/tree/ed3e7c0dfacfdeaf3349dee73edf9e3621217462' > "$d/UNTESTED.txt"
+          find "$d" -type f -iname '*.fir' -delete
+          (cd "$d" && sha256sum autoexec.bin ML/modules/filmos.mo > SHA256SUMS.txt)
+          mkdir -p dev-artifact
+          (cd "$d" && zip -qr "$GITHUB_WORKSPACE/dev-artifact/MinhCanon-1200D-102-UNTESTED.zip" .)
+      - name: Upload development-only binaries
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MinhCanon-1200D-102-UNTESTED
+          path: dev-artifact/*.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Collect build log
+        if: always()
+        run: |
+          mkdir -p logs
+          find "$HOME/ml" -maxdepth 1 -name '*.log' -exec cp {} logs/ \; || true
+          ls -la logs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs-1200D
+          path: logs/
+          if-no-files-found: warn
+          retention-days: 7
